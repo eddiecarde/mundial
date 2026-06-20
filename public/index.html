@@ -76,6 +76,22 @@
             <h4>Usuarios existentes</h4>
             <ul id="userList"></ul>
         </div>
+        <hr>
+        <div>
+            <h4>⚽ Sincronizar partidos</h4>
+            <button id="syncMatchesBtn">🔄 Sincronizar partidos desde API</button>
+            <span id="syncResult" style="font-size:0.8rem;margin-left:10px;"></span>
+        </div>
+        <hr>
+        <div>
+            <h4>💾 Backups y exportación</h4>
+            <button id="downloadBackupBtn">📥 Descargar backup JSON</button>
+            <button id="exportCsvBtn">📊 Exportar CSV</button>
+            <br><br>
+            <label style="font-size:0.85rem;">Restaurar backup: <input type="file" id="restoreFileInput" accept=".json" style="width:auto;"></label>
+            <button id="restoreBackupBtn">📤 Restaurar</button>
+            <span id="backupResult" style="font-size:0.8rem;margin-left:10px;"></span>
+        </div>
     </div>
 
     <div class="leaderboard">
@@ -93,6 +109,7 @@
     let matches = [];
     let myVotes = {};
     let results = {};
+    let communityVotes = {};
 
     const apiCall = async (url, options = {}) => {
         options.headers = options.headers || {};
@@ -171,10 +188,12 @@
         const resMatches = await apiCall('/api/matches');
         const resVotes = await apiCall('/api/votes');
         const resResults = await apiCall('/api/results');
-        if (resMatches && resVotes && resResults) {
+        const resCommunity = await apiCall('/api/votes/community');
+        if (resMatches && resVotes && resResults && resCommunity) {
             matches = await resMatches.json();
             myVotes = await resVotes.json();
             results = await resResults.json();
+            communityVotes = await resCommunity.json();
             if (currentUser.isAdmin) cargarUsuarios();
             renderLeaderboard();
             renderMatches();
@@ -185,9 +204,9 @@
         const res = await apiCall('/api/leaderboard');
         if (!res) return;
         const data = await res.json();
-        let html = `<table><thead><tr><th>Participante</th><th>⭐ Puntos</th></tr></thead><tbody>`;
+        let html = `<table><thead><tr><th>Participante</th><th>⭐ Puntos</th><th>🎯 Exactos</th><th>✅ Aciertos</th></tr></thead><tbody>`;
         data.forEach(p => {
-            html += `<tr><td>${escapeHtml(p.name)}</td><td class="puntos">${p.points || 0}</td></tr>`;
+            html += `<tr><td>${escapeHtml(p.name)}</td><td class="puntos">${p.points || 0}</td><td>${p.exactos || 0}</td><td>${p.aciertos || 0}</td></tr>`;
         });
         html += `</tbody></table>`;
         document.getElementById('leaderboardTable').innerHTML = html;
@@ -201,74 +220,136 @@
         for (let m of matches) {
             const deadline = new Date(m.match_datetime);
             const cerrado = ahora > deadline;
-            const resultado = results[m.id];
-            const miVoto = myVotes[m.id];
-            const votoTexto = miVoto ? (miVoto === 'home' ? m.home : (miVoto === 'draw' ? 'Empate' : m.away)) : 'Sin pronóstico';
+            const resultadoObj = results[m.id];
+            const resultado = resultadoObj ? resultadoObj.result : null;
+            const miVotoObj = myVotes[m.id];
+            const miVoto = miVotoObj ? miVotoObj.vote : null;
+            const tieneGoles = miVotoObj && miVotoObj.homeGoals !== null && miVotoObj.homeGoals !== undefined;
+            const votoTexto = miVoto
+                ? (tieneGoles ? `${m.home} ${miVotoObj.homeGoals} - ${miVotoObj.awayGoals} ${m.away}` : (miVoto === 'home' ? m.home : (miVoto === 'draw' ? 'Empate' : m.away)))
+                : 'Sin pronóstico';
+
             let resultadoTexto = '';
             if (resultado) {
-                resultadoTexto = resultado === 'home' ? `🏆 ${m.home}` : (resultado === 'draw' ? '🤝 Empate' : `🏆 ${m.away}`);
+                const rGoals = (resultadoObj.homeGoals !== null && resultadoObj.homeGoals !== undefined) ? ` (${resultadoObj.homeGoals}-${resultadoObj.awayGoals})` : '';
+                resultadoTexto = resultado === 'home' ? `🏆 ${m.home}${rGoals}` : (resultado === 'draw' ? `🤝 Empate${rGoals}` : `🏆 ${m.away}${rGoals}`);
             }
+
+            let puntosPartido = 0;
+            let etiquetaPuntos = '';
+            if (miVoto && resultado) {
+                const exacto = tieneGoles && resultadoObj.homeGoals !== null && resultadoObj.homeGoals !== undefined
+                    && miVotoObj.homeGoals === resultadoObj.homeGoals && miVotoObj.awayGoals === resultadoObj.awayGoals;
+                if (exacto) { puntosPartido = 3; etiquetaPuntos = '🎯 3 puntos (exacto)'; }
+                else if (miVoto === resultado) { puntosPartido = 1; etiquetaPuntos = '✅ 1 punto'; }
+            }
+
             html += `
                 <div class="match-card">
                     <div class="match-date">📅 ${m.date} · ${m.stage} <span class="deadline">⏰ Cierra: ${deadline.toLocaleString()}</span></div>
                     <div class="teams"><strong>${m.home}</strong> vs <strong>${m.away}</strong></div>
                     <div>🗳️ Tu pronóstico: ${votoTexto}</div>
             `;
-            if (!cerrado && !resultado) {
+            if (!cerrado && !miVoto && !resultado) {
                 html += `
-                    <div class="radio-group" id="radio-${m.id}">
-                        <label><input type="radio" name="vote_${m.id}" value="home" ${miVoto === 'home' ? 'checked' : ''}> ${m.home}</label>
-                        <label><input type="radio" name="vote_${m.id}" value="draw" ${miVoto === 'draw' ? 'checked' : ''}> 🤝 Empate</label>
-                        <label><input type="radio" name="vote_${m.id}" value="away" ${miVoto === 'away' ? 'checked' : ''}> ${m.away}</label>
+                    <div style="display:flex;align-items:center;gap:8px;margin:12px 0;flex-wrap:wrap;">
+                        <span style="font-size:0.85rem;">${m.home}</span>
+                        <input type="number" min="0" max="20" id="hg_${m.id}" style="width:50px;text-align:center;" placeholder="0">
+                        <span>-</span>
+                        <input type="number" min="0" max="20" id="ag_${m.id}" style="width:50px;text-align:center;" placeholder="0">
+                        <span style="font-size:0.85rem;">${m.away}</span>
                     </div>
-                    <button class="btn-vote" data-id="${m.id}">💾 Guardar voto</button>
+                    <button class="btn-vote" data-id="${m.id}">💾 Guardar pronóstico</button>
                 `;
             } else if (cerrado && !resultado) {
                 html += `<div class="cerrado">⏰ Votación cerrada</div>`;
-            } else {
-                html += `<div class="resultado-real">🏁 Resultado: ${resultadoTexto} ${miVoto === resultado ? '✅ +1 punto' : ''}</div>`;
+            } else if (resultado) {
+                html += `<div class="resultado-real">🏁 Resultado: ${resultadoTexto} ${etiquetaPuntos ? `<span style="color:#2ecc71;margin-left:8px;">${etiquetaPuntos}</span>` : ''}</div>`;
             }
-            if (currentUser.isAdmin) {
-                html += `<div class="admin-controls">
-                            ${!resultado ? `
-                                <button class="admin-result" data-id="${m.id}" data-res="home">🏠 ${m.home}</button>
-                                <button class="admin-result" data-id="${m.id}" data-res="draw">🤝 Empate</button>
-                                <button class="admin-result" data-id="${m.id}" data-res="away">✈️ ${m.away}</button>
-                            ` : `
-                                <button class="admin-clear" data-id="${m.id}">🗑️ Borrar resultado</button>
-                            `}
-                            <button class="admin-edit-date" data-id="${m.id}" data-datetime="${m.match_datetime}">📅 Editar cierre</button>
-                         </div>`;
+
+            // Estadísticas comunitarias (solo partidos cerrados)
+            const cv = communityVotes[m.id];
+            if (cv && cerrado) {
+                html += `<div style="margin-top:10px;padding-top:8px;border-top:1px solid #3b644b;">`;
+                html += `<div style="font-size:0.8rem;margin-bottom:6px;"><strong>📊 Pronósticos del grupo</strong> (${cv.total} votos)</div>`;
+                html += `<div style="display:flex;height:22px;border-radius:10px;overflow:hidden;font-size:0.7rem;background:#1a3a2a;">`;
+                if (cv.homePct > 0) html += `<div style="width:${cv.homePct}%;background:#2ecc71;display:flex;align-items:center;justify-content:center;min-width:20px;">${cv.homePct}%</div>`;
+                if (cv.drawPct > 0) html += `<div style="width:${cv.drawPct}%;background:#f39c12;display:flex;align-items:center;justify-content:center;min-width:20px;">${cv.drawPct}%</div>`;
+                if (cv.awayPct > 0) html += `<div style="width:${cv.awayPct}%;background:#e74c3c;display:flex;align-items:center;justify-content:center;min-width:20px;">${cv.awayPct}%</div>`;
+                html += `</div>`;
+                html += `<div style="display:flex;justify-content:space-between;font-size:0.7rem;margin-top:2px;opacity:0.7;">
+                    <span>${m.home}</span><span>Empate</span><span>${m.away}</span>
+                </div>`;
+                html += `<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:0.75rem;">Ver pronósticos individuales</summary><ul style="font-size:0.75rem;padding-left:16px;margin-top:4px;">`;
+                cv.votes.forEach(v => {
+                    const marcador = (v.homeGoals !== null && v.homeGoals !== undefined) ? `${v.homeGoals} - ${v.awayGoals}` : (v.vote === 'home' ? m.home : (v.vote === 'draw' ? 'Empate' : m.away));
+                    html += `<li>${escapeHtml(v.userName)}: ${marcador}</li>`;
+                });
+                html += `</ul></details></div>`;
+            }
+
+            // Controles de admin
+            if (currentUser && currentUser.isAdmin) {
+                html += `<div class="admin-controls">`;
+                if (!resultado) {
+                    html += `
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <span style="font-size:0.8rem;">${m.home}</span>
+                            <input type="number" min="0" max="20" id="rhg_${m.id}" style="width:45px;text-align:center;" placeholder="0">
+                            <span>-</span>
+                            <input type="number" min="0" max="20" id="rag_${m.id}" style="width:45px;text-align:center;" placeholder="0">
+                            <span style="font-size:0.8rem;">${m.away}</span>
+                            <button class="admin-result-score" data-id="${m.id}">✅ Registrar</button>
+                        </div>
+                    `;
+                } else {
+                    html += `<button class="admin-clear" data-id="${m.id}">🗑️ Borrar resultado</button>`;
+                }
+                html += `<button class="admin-edit-date" data-id="${m.id}" data-datetime="${m.match_datetime}">📅 Editar cierre</button>`;
+                html += `</div>`;
             }
             html += `</div>`;
         }
         grid.innerHTML = html;
-        // Eventos de votación
+
+        // Eventos de votación con marcador
         document.querySelectorAll('.btn-vote').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
+            btn.addEventListener('click', async () => {
                 const matchId = btn.dataset.id;
-                const selected = document.querySelector(`input[name="vote_${matchId}"]:checked`);
-                if (!selected) return alert('Selecciona un resultado');
+                const hg = document.getElementById(`hg_${matchId}`).value;
+                const ag = document.getElementById(`ag_${matchId}`).value;
+                if (hg === '' || ag === '' || parseInt(hg) < 0 || parseInt(ag) < 0) {
+                    return alert('Ingresa un marcador válido (goles de cada equipo)');
+                }
                 const res = await apiCall('/api/vote', {
                     method: 'POST',
-                    body: JSON.stringify({ matchId, vote: selected.value })
+                    body: JSON.stringify({ matchId, homeGoals: parseInt(hg), awayGoals: parseInt(ag) })
                 });
                 const data = await res.json();
                 if (res.ok) {
-                    alert('Voto guardado (no se puede cambiar)');
+                    alert('Pronóstico guardado (no se puede cambiar)');
                     cargarDatos();
                 } else {
                     alert(data.error);
                 }
             });
         });
+
         // Eventos de admin
-        if (currentUser.isAdmin) {
-            document.querySelectorAll('.admin-result').forEach(btn => {
+        if (currentUser && currentUser.isAdmin) {
+            document.querySelectorAll('.admin-result-score').forEach(btn => {
                 btn.addEventListener('click', async () => {
                     const matchId = btn.dataset.id;
-                    const result = btn.dataset.res;
-                    await apiCall('/api/results', { method: 'POST', body: JSON.stringify({ matchId, result }) });
+                    const hg = document.getElementById(`rhg_${matchId}`).value;
+                    const ag = document.getElementById(`rag_${matchId}`).value;
+                    if (hg === '' || ag === '') return alert('Ingresa el marcador del partido');
+                    const homeGoals = parseInt(hg);
+                    const awayGoals = parseInt(ag);
+                    const result = homeGoals > awayGoals ? 'home' : (homeGoals < awayGoals ? 'away' : 'draw');
+                    await apiCall('/api/results', {
+                        method: 'POST',
+                        body: JSON.stringify({ matchId, result, homeGoals, awayGoals })
+                    });
                     cargarDatos();
                 });
             });
@@ -330,6 +411,67 @@
         }
     };
     function escapeHtml(str) { return str.replace(/[&<>]/g, (m) => m === '&' ? '&amp;' : (m === '<' ? '&lt;' : '&gt;')); }
+
+    // Eventos de sincronización y backup (admin)
+    document.getElementById('syncMatchesBtn').onclick = async () => {
+        const btn = document.getElementById('syncMatchesBtn');
+        btn.disabled = true;
+        btn.textContent = '⏳ Sincronizando...';
+        const res = await apiCall('/api/admin/sync-matches', { method: 'POST' });
+        btn.disabled = false;
+        btn.textContent = '🔄 Sincronizar partidos desde API';
+        if (res && res.ok) {
+            const data = await res.json();
+            document.getElementById('syncResult').textContent = `✅ ${data.nuevos} partidos nuevos agregados (${data.total} total en API)`;
+            cargarDatos();
+        } else {
+            document.getElementById('syncResult').textContent = '❌ Error al sincronizar';
+        }
+    };
+    document.getElementById('downloadBackupBtn').onclick = async () => {
+        const res = await apiCall('/api/admin/backup');
+        if (!res) return;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const fecha = new Date().toISOString().split('T')[0];
+        a.download = `backup_porra_${fecha}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+    document.getElementById('exportCsvBtn').onclick = async () => {
+        const res = await apiCall('/api/admin/export-csv');
+        if (!res) return;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const fecha = new Date().toISOString().split('T')[0];
+        a.download = `porra_mundial_${fecha}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+    document.getElementById('restoreBackupBtn').onclick = async () => {
+        const fileInput = document.getElementById('restoreFileInput');
+        if (!fileInput.files.length) return alert('Selecciona un archivo de backup JSON');
+        const text = await fileInput.files[0].text();
+        let backup;
+        try { backup = JSON.parse(text); } catch { return alert('Archivo JSON inválido'); }
+        if (!confirm('Esto insertará datos del backup sin duplicar ni sobreescribir datos existentes. ¿Continuar?')) return;
+        const res = await apiCall('/api/admin/restore', {
+            method: 'POST',
+            body: JSON.stringify(backup)
+        });
+        if (res && res.ok) {
+            const data = await res.json();
+            document.getElementById('backupResult').textContent =
+                `✅ Restaurado: ${data.insertados.matches} partidos, ${data.insertados.votes} votos, ${data.insertados.results} resultados`;
+            cargarDatos();
+        } else {
+            document.getElementById('backupResult').textContent = '❌ Error al restaurar';
+        }
+    };
 
     // Eventos de la interfaz de login/registro
     document.getElementById('loginBtn').onclick = iniciarSesion;
